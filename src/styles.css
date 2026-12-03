@@ -809,3 +809,8 @@ input[type='range']:focus-visible {
 .puzzle.three-digits {
   font-size: calc(var(--cell) * 0.4);
 }
+
+/* Room for "10000" (results without a limit). */
+.puzzle.many-digits {
+  font-size: calc(var(--cell) * 0.26);
+}

@@ -19,7 +19,7 @@ const LAYOUTS: { value: LayoutChoice; label: string }[] = [
 const COUNTS = [5, 10, 15, 20];
 
 function settingsSummary(s: Settings): string {
-  const parts = [`liczby 0–${s.max}`];
+  const parts = [s.limitResult ? `liczby 0–${s.max}` : `liczby 0–${s.max}, wynik bez limitu`];
   const bias = (v: number, name: string) => {
     if (v < 0) parts.push(`${name} raczej mniejsza`);
     if (v > 0) parts.push(`${name} raczej większa`);

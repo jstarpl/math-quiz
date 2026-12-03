@@ -12,7 +12,10 @@ export const App = observer(function App() {
         <h1>
           <span className="logo">×÷</span> Matematyczny trening
         </h1>
-        <p>Liczby w zakresie 0–{store.settings.max}</p>
+        <p>
+          Liczby w zakresie 0–{store.settings.max}
+          {!store.settings.limitResult && ' (wynik bez limitu)'}
+        </p>
       </header>
       {store.phase === 'setup' && <SetupScreen store={store} />}
       {store.phase === 'settings' && <SettingsScreen store={store} />}

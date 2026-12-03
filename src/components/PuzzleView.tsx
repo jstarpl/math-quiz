@@ -13,13 +13,19 @@ interface Props {
  * them on a tablet selects the cell without popping up the system keyboard;
  * digits come from the on-screen keypad or a physical keyboard.
  */
+/** Smaller font for cells that must hold long numbers. */
+function digitsClass(max: number): string {
+  if (max >= 1000) return 'many-digits';
+  return max >= 100 ? 'three-digits' : '';
+}
+
 export const PuzzleView = observer(function PuzzleView({ task, readOnly, small }: Props) {
   const { puzzle } = task;
   const cols = Math.max(...puzzle.grid.map((r) => r.length));
   const style = { '--cols': cols, '--rows': puzzle.grid.length } as CSSProperties;
 
   return (
-    <div className={`puzzle ${puzzle.layout} ${small ? 'small' : ''} ${puzzle.max >= 100 ? 'three-digits' : ''}`} style={style}>
+    <div className={`puzzle ${puzzle.layout} ${small ? 'small' : ''} ${digitsClass(puzzle.max)}`} style={style}>
       {puzzle.grid.flatMap((row, y) =>
         row.map((cell, x) => {
           const key = `${y}-${x}`;

@@ -8,6 +8,12 @@ export type SmallOperand = 'off' | 'first' | 'second' | 'any';
 export interface GenOptions {
   /** Largest number used anywhere (operands and results). */
   max: number;
+  /**
+   * When false, `max` limits only the operands: sums and products may exceed it.
+   * In division the dividend is the number that may exceed it (the mirror of
+   * multiplication), while the divisor and the quotient stay within `max`.
+   */
+  limitResult: boolean;
   /** In equations, the blank may also be an operand, not only the result. */
   missingAnywhere: boolean;
   /** -1 = prefer small first operands, 0 = no preference, 1 = prefer large ones. */
@@ -19,6 +25,7 @@ export interface GenOptions {
 
 export const DEFAULT_OPTIONS: GenOptions = {
   max: DEFAULT_MAX,
+  limitResult: true,
   missingAnywhere: true,
   biasFirst: 0,
   biasSecond: 0,
@@ -62,9 +69,28 @@ interface Pair {
 
 const pairCache = new Map<string, Pair[]>();
 
-/** All valid operand pairs for an operation, with every number in 0..max. */
-function validPairs(op: Op, max: number): Pair[] {
-  const key = `${op}:${max}`;
+/** Largest value any cell of an `op` puzzle can hold. */
+export function valueBound(op: Op, max: number, limitResult: boolean): number {
+  if (limitResult) return max;
+  switch (op) {
+    case 'add':
+      return 2 * max;
+    case 'sub':
+      return max;
+    case 'mul':
+    case 'div':
+      return max * max;
+    case 'rem':
+      return max * max + max - 1;
+  }
+}
+
+/**
+ * All valid operand pairs for an operation, with every number in 0..max
+ * (or, with `limitResult` off, every number but the result / dividend).
+ */
+function validPairs(op: Op, max: number, limitResult = true): Pair[] {
+  const key = `${op}:${max}:${limitResult}`;
   const cached = pairCache.get(key);
   if (cached) return cached;
   const pairs: Pair[] = [];
@@ -72,7 +98,7 @@ function validPairs(op: Op, max: number): Pair[] {
   switch (op) {
     case 'add':
       for (let a = 0; a <= max; a++)
-        for (let b = 0; a + b <= max; b++) add(a, b, (a === 0 || b === 0 ? 0.1 : 1) * (a + b < 5 ? 0.3 : 1));
+        for (let b = 0; b <= max && (!limitResult || a + b <= max); b++) add(a, b, (a === 0 || b === 0 ? 0.1 : 1) * (a + b < 5 ? 0.3 : 1));
       break;
     case 'sub':
       for (let a = 1; a <= max; a++) for (let b = 0; b <= a; b++) add(a, b, b === 0 || b === a ? 0.1 : 1);
@@ -81,7 +107,7 @@ function validPairs(op: Op, max: number): Pair[] {
       const w = (x: number) => (x === 0 ? 0.1 : x === 1 ? 0.25 : 1);
       for (let a = 0; a <= max; a++)
         for (let b = 0; b <= max; b++) {
-          if (a * b > max) break;
+          if (limitResult && a * b > max) break;
           // 0 · b is fine, but only with small partners.
           if ((a === 0 && b > 10) || (b === 0 && a > 10)) continue;
           add(a, b, w(a) * w(b));
@@ -91,13 +117,17 @@ function validPairs(op: Op, max: number): Pair[] {
     case 'div':
       // first = dividend, second = divisor
       for (let b = 1; b <= max; b++)
-        for (let q = 0; b * q <= max; q++) {
+        for (let q = 0; q <= max && (!limitResult || b * q <= max); q++) {
           if (q === 0 && b > 10) continue;
           add(b * q, b, (b === 1 ? 0.25 : 1) * (q === 0 ? 0.1 : q === 1 ? 0.4 : 1));
         }
       break;
     case 'rem':
-      for (let b = 2; b < max; b++) for (let a = b + 1; a <= max; a++) add(a, b, a % b === 0 ? 0.15 : 1);
+      if (limitResult)
+        for (let b = 2; b < max; b++) for (let a = b + 1; a <= max; a++) add(a, b, a % b === 0 ? 0.15 : 1);
+      else
+        for (let b = 2; b <= max; b++)
+          for (let q = 1; q <= max; q++) for (let r = 0; r < b; r++) if (q > 1 || r > 0) add(b * q + r, b, r === 0 ? 0.15 : 1);
       break;
   }
   pairCache.set(key, pairs);
@@ -147,17 +177,44 @@ function ranges(pairs: Pair[]): [Range, Range] {
 
 /** Picks an operand pair respecting the limit and the bias sliders. */
 function samplePair(op: Op, opts: GenOptions, rng: Rng): Pair {
-  const all = validPairs(op, opts.max);
+  const { pairs, cumulative } = pairSampler(op, opts);
+  // Binary search for the first cumulative weight above r.
+  const r = rng() * cumulative[cumulative.length - 1];
+  let lo = 0;
+  let hi = cumulative.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumulative[mid] > r) hi = mid;
+    else lo = mid + 1;
+  }
+  return pairs[lo];
+}
+
+/**
+ * Filtered pairs with cumulative weights, cached per settings: without the
+ * result limit there can be ~500k pairs (division with remainder, max 100).
+ */
+const samplerCache = new Map<string, { pairs: Pair[]; cumulative: Float64Array }>();
+
+function pairSampler(op: Op, opts: GenOptions) {
+  const key = [op, opts.max, opts.limitResult, opts.smallOperand, opts.biasFirst, opts.biasSecond].join(':');
+  const cached = samplerCache.get(key);
+  if (cached) return cached;
+  const all = validPairs(op, opts.max, opts.limitResult);
   const filtered = all.filter((p) => smallOk(opts.smallOperand, p.a, p.b));
   const pairs = filtered.length ? filtered : all;
   const [r1, r2] = ranges(pairs);
-  const weights = pairs.map((p) => p.base * biasWeight(p.a, r1, opts.biasFirst) * biasWeight(p.b, r2, opts.biasSecond));
-  let r = rng() * weights.reduce((sum, w) => sum + w, 0);
-  for (let i = 0; i < pairs.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return pairs[i];
-  }
-  return pairs[pairs.length - 1];
+  const cumulative = new Float64Array(pairs.length);
+  let sum = 0;
+  pairs.forEach((p, i) => {
+    sum += p.base * biasWeight(p.a, r1, opts.biasFirst) * biasWeight(p.b, r2, opts.biasSecond);
+    cumulative[i] = sum;
+  });
+  // Slider drags create many keys; keep the cache small.
+  if (samplerCache.size > 50) samplerCache.clear();
+  const sampler = { pairs, cumulative };
+  samplerCache.set(key, sampler);
+  return sampler;
 }
 
 /* ------------------------------------------------------------------ */
@@ -199,7 +256,7 @@ function equationPuzzle(op: Op, opts: GenOptions, rng: Rng): Puzzle {
   const order = [pick(rng, others.length ? others : [blankSets[0]]), blankSets[0]];
   for (const set of order) {
     const blanks = values.map((_v, i) => set.includes(i));
-    const p: Puzzle = { op, layout: 'equation', grid, values, blanks, relations, max: opts.max };
+    const p: Puzzle = { op, layout: 'equation', grid, values, blanks, relations, max: valueBound(op, opts.max, opts.limitResult) };
     if (isUniquelySolvable(p)) return p;
   }
   throw new Error('unreachable: the result blank is always solvable');
@@ -232,11 +289,14 @@ const REM_ROWS: [number, number][] = [
   [4, 5],
 ];
 
-/** Random candidate values for each crossword; null = rejected. */
-const candidates: Record<Op, (rng: Rng, max: number) => number[] | null> = {
-  add(rng, m) {
+/**
+ * Random candidate values for each crossword; null = rejected. With `free`
+ * (results not limited) sums, products and the top-left dividend may exceed `m`.
+ */
+const candidates: Record<Op, (rng: Rng, max: number, free: boolean) => number[] | null> = {
+  add(rng, m, free) {
     const [a, b, d, e] = [0, 0, 0, 0].map(() => int(rng, 1, m - 1));
-    if ([a + b, d + e, a + d, b + e].some((x) => x > m)) return null;
+    if (!free && [a + b, d + e, a + d, b + e].some((x) => x > m)) return null;
     return [a, b, a + b, d, e, d + e, a + d, b + e];
   },
   sub(rng, m) {
@@ -250,15 +310,29 @@ const candidates: Record<Op, (rng: Rng, max: number) => number[] | null> = {
     const v = [a, b, a - b, d, e, d - e, a - d, b - e];
     return v.every((x) => x > 0) ? v : null;
   },
-  mul(rng, m) {
-    const a = int(rng, 1, Math.floor(m / 2));
-    const b = int(rng, 1, Math.floor(m / a));
-    const d = int(rng, 1, Math.floor(m / a));
-    const e = int(rng, 1, Math.floor(Math.min(m / b, m / d)));
+  mul(rng, m, free) {
+    const a = int(rng, 1, free ? m : Math.floor(m / 2));
+    const b = int(rng, 1, free ? m : Math.floor(m / a));
+    const d = int(rng, 1, free ? m : Math.floor(m / a));
+    const e = int(rng, 1, free ? m : Math.floor(Math.min(m / b, m / d)));
     if ([a, b, d, e].filter((x) => x === 1).length > 1) return null;
     return [a, b, a * b, d, e, d * e, a * d, b * e];
   },
-  div(rng, m) {
+  div(rng, m, free) {
+    if (free) {
+      // a : b = c, d : e = f across; a : d = g, b : e = h down. Only a may exceed m.
+      const e = int(rng, 2, Math.max(2, Math.floor(m / 2)));
+      const f = int(rng, 1, Math.floor(m / e));
+      const h = int(rng, 1, Math.floor(m / e));
+      const g = int(rng, 2, m);
+      const b = h * e;
+      const d = f * e;
+      const a = g * d;
+      if (a % b !== 0 || a / b > m) return null;
+      const c = a / b;
+      if ([c, f, g, h].filter((x) => x === 1).length > 1) return null;
+      return [a, b, c, d, e, f, g, h];
+    }
     // Build bottom-up so every division is exact.
     const e = int(rng, 2, Math.max(2, Math.floor(m / 4)));
     if (m / (2 * e) < 1) return null;
@@ -274,10 +348,11 @@ const candidates: Record<Op, (rng: Rng, max: number) => number[] | null> = {
     if ([c, f, g, h].filter((x) => x === 1).length > 1) return null;
     return [a, b, c, d, e, f, g, h];
   },
-  rem(rng, m) {
-    const a = int(rng, Math.ceil(m / 3), m);
-    const b = int(rng, 3, Math.max(3, Math.floor(m / 3)));
-    const d = int(rng, 3, Math.max(3, Math.floor(m / 3)));
+  rem(rng, m, free) {
+    const b = int(rng, 3, Math.max(3, Math.floor(free ? m : m / 3)));
+    const d = int(rng, 3, Math.max(3, Math.floor(free ? m : m / 3)));
+    // With `free` only a may exceed m, as long as both quotients a : b and a : d stay within it.
+    const a = free ? int(rng, Math.max(b, d) + 1, Math.min(b, d) * (m + 1) - 1) : int(rng, Math.ceil(m / 3), m);
     const e = int(rng, 2, Math.min(b, d) - 1);
     if (a <= b || a <= d) return null;
     const v = [a, b, Math.floor(a / b), a % b, d, e, Math.floor(d / e), d % e, Math.floor(a / d), a % d, Math.floor(b / e), b % e];
@@ -295,11 +370,11 @@ function crosswordValues(op: Op, opts: GenOptions, rng: Rng, limit: SmallOperand
   const rows = op === 'rem' ? REM_ROWS : SQUARE_ROWS;
   const pool: number[][] = [];
   for (let i = 0; i < 20000 && pool.length < 300; i++) {
-    const v = candidates[op](rng, opts.max);
+    const v = candidates[op](rng, opts.max, !opts.limitResult);
     if (v && rows.every(([a, b]) => smallOk(limit, v[a], v[b]))) pool.push(v);
   }
   if (!pool.length) return null;
-  const [r1, r2] = ranges(validPairs(op, opts.max));
+  const [r1, r2] = ranges(validPairs(op, opts.max, opts.limitResult));
   const weights = pool.map((v) =>
     rows.reduce((w, [a, b]) => w * biasWeight(v[a], r1, opts.biasFirst) * biasWeight(v[b], r2, opts.biasSecond), 1),
   );
@@ -368,10 +443,11 @@ function crosswordPuzzle(op: Op, opts: GenOptions, rng: Rng): Puzzle | null {
   // (equations can always honour it).
   const values = crosswordValues(op, opts, rng, opts.smallOperand);
   if (!values) return null;
+  const max = valueBound(op, opts.max, opts.limitResult);
   const base =
     op === 'rem'
-      ? { op, layout: 'crossword' as const, grid: remGrid(), values, relations: REM_RELATIONS, max: opts.max }
-      : { op, layout: 'crossword' as const, grid: squareGrid(op), values, relations: squareRelations(op), max: opts.max };
+      ? { op, layout: 'crossword' as const, grid: remGrid(), values, relations: REM_RELATIONS, max }
+      : { op, layout: 'crossword' as const, grid: squareGrid(op), values, relations: squareRelations(op), max };
   return op === 'rem'
     ? hideCells(rng, base, 4, 6, [2, 3, 6, 7, 8, 9, 10, 11])
     : hideCells(rng, base, 3, 5, [2, 5, 6, 7]);

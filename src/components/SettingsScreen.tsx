@@ -78,7 +78,11 @@ export const SettingsScreen = observer(function SettingsScreen({ store }: { stor
   return (
     <div className="card settings">
       <h2 className="first">Największa liczba</h2>
-      <p className="note">Żadna liczba w zadaniu – także wynik – nie będzie większa.</p>
+      <p className="note">
+        {settings.limitResult
+          ? 'Żadna liczba w zadaniu – także wynik – nie będzie większa.'
+          : 'Dotyczy liczb w działaniu – wynik może być większy.'}
+      </p>
       <div className="max-row">
         <button className="round" aria-label="Mniej" onClick={() => store.setMax(settings.max - 1)} disabled={settings.max <= MIN_MAX}>
           −
@@ -105,6 +109,10 @@ export const SettingsScreen = observer(function SettingsScreen({ store }: { stor
           </button>
         ))}
       </div>
+      <label className="toggle">
+        <input type="checkbox" checked={!settings.limitResult} onChange={(e) => store.setLimitResult(!e.target.checked)} />
+        Wynik może być większy (np. 9 · 9 = 81 przy limicie 10; w dzieleniu – dzielna, np. 81 : 9 = 9)
+      </label>
 
       <h2>Wielkość liczb w działaniu</h2>
       <p className="note">

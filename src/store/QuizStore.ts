@@ -123,6 +123,8 @@ export interface Settings {
   missingAnywhere: boolean;
   /** Largest number used anywhere in the tasks. */
   max: number;
+  /** When false, `max` limits only the operands (sums, products and dividends may exceed it). */
+  limitResult: boolean;
   /** -1..1: prefer smaller / larger first operand. */
   biasFirst: number;
   /** -1..1: prefer smaller / larger second operand. */
@@ -138,6 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
   count: 10,
   missingAnywhere: true,
   max: DEFAULT_MAX,
+  limitResult: true,
   biasFirst: 0,
   biasSecond: 0,
   smallOperand: 'off',
@@ -151,6 +154,7 @@ function loadSettings(): Settings {
     if (raw) {
       const s = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as Settings;
       s.max = clamp(Math.round(Number(s.max) || DEFAULT_MAX), MIN_MAX, MAX_MAX);
+      s.limitResult = s.limitResult !== false;
       s.biasFirst = clamp(Number(s.biasFirst) || 0, -1, 1);
       s.biasSecond = clamp(Number(s.biasSecond) || 0, -1, 1);
       if (s.ops.length > 0) return s;
@@ -199,6 +203,11 @@ export class QuizStore {
     this.saveSettings();
   }
 
+  setLimitResult(value: boolean) {
+    this.settings.limitResult = value;
+    this.saveSettings();
+  }
+
   setBias(which: 'first' | 'second', value: number) {
     const v = clamp(Math.round(value * 10) / 10, -1, 1);
     if (which === 'first') this.settings.biasFirst = v;
@@ -213,14 +222,14 @@ export class QuizStore {
 
   /** Restores the number settings (not the chosen operations). */
   resetNumberSettings() {
-    const { max, biasFirst, biasSecond, smallOperand, missingAnywhere } = DEFAULT_SETTINGS;
-    Object.assign(this.settings, { max, biasFirst, biasSecond, smallOperand, missingAnywhere });
+    const { max, limitResult, biasFirst, biasSecond, smallOperand, missingAnywhere } = DEFAULT_SETTINGS;
+    Object.assign(this.settings, { max, limitResult, biasFirst, biasSecond, smallOperand, missingAnywhere });
     this.saveSettings();
   }
 
   get genOptions(): GenOptions {
-    const { max, missingAnywhere, biasFirst, biasSecond, smallOperand } = this.settings;
-    return { max, missingAnywhere, biasFirst, biasSecond, smallOperand };
+    const { max, limitResult, missingAnywhere, biasFirst, biasSecond, smallOperand } = this.settings;
+    return { max, limitResult, missingAnywhere, biasFirst, biasSecond, smallOperand };
   }
 
   openSettings() {

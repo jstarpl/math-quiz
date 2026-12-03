@@ -81,6 +81,40 @@ describe('generatePuzzle', () => {
     expect(crosswords / total).toBeGreaterThan(0.8);
   });
 
+  it('without the result limit, keeps only the operands (divisor and quotient in division) within max', () => {
+    // Cells that must stay within max: every cell except results / the top-left dividend.
+    const limited: Record<Op, { equation: number[]; crossword: number[] }> = {
+      add: { equation: [0, 1], crossword: [0, 1, 3, 4] },
+      sub: { equation: [0, 1, 2], crossword: [0, 1, 2, 3, 4, 5, 6, 7] },
+      mul: { equation: [0, 1], crossword: [0, 1, 3, 4] },
+      div: { equation: [1, 2], crossword: [1, 2, 3, 4, 5, 6, 7] },
+      rem: { equation: [1, 2, 3], crossword: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    };
+    const over: Partial<Record<Op, boolean>> = {};
+    let crosswords = 0;
+    let total = 0;
+    for (const max of [10, 30, 100]) {
+      for (const op of ops) {
+        for (const layout of layouts) {
+          for (const bias of [-1, 0, 1]) {
+            for (let i = 0; i < 10; i++) {
+              const p = generatePuzzle(op, layout, { max, limitResult: false, biasFirst: bias, biasSecond: bias });
+              if (layout === 'crossword') total++;
+              if (p.layout === 'crossword') crosswords++;
+              expect(p.values.every((v) => Number.isInteger(v) && v >= 0 && v <= p.max)).toBe(true);
+              expect(p.relations.every((r) => holds(r, (id) => p.values[id]))).toBe(true);
+              expect(isUniquelySolvable(p)).toBe(true);
+              for (const id of limited[op][p.layout]) expect(p.values[id]).toBeLessThanOrEqual(max);
+              if (p.values.some((v) => v > max)) over[op] = true;
+            }
+          }
+        }
+      }
+    }
+    expect(over).toEqual({ add: true, mul: true, div: true, rem: true });
+    expect(crosswords / total).toBeGreaterThan(0.8);
+  });
+
   it('bias sliders shift the operands', () => {
     const avg = (bias: number, which: 0 | 1) => {
       let sum = 0;

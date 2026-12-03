@@ -39,7 +39,10 @@ export interface Puzzle {
   values: number[];
   blanks: boolean[];
   relations: Relation[];
-  /** Largest number allowed in this puzzle (answers are in 0..max). */
+  /**
+   * Largest number allowed in this puzzle (answers are in 0..max). When the
+   * result is not limited this is the largest possible result, not the setting.
+   */
   max: number;
 }
 
@@ -62,6 +65,35 @@ export function holds(rel: Relation, v: (id: number) => number): boolean {
 }
 
 /**
+ * Candidate values for the cell at `pos` of a relation, given all its other
+ * cells. Degenerate cases with many solutions (e.g. 0 · ? = 0) return two
+ * candidates so the caller sees the ambiguity. Candidates are not yet checked.
+ */
+function solveFor(rel: Relation, pos: number, v: (id: number) => number): number[] {
+  const [a, b, c, d] = rel.ids.map((id, i) => (i === pos ? NaN : v(id)));
+  const exact = (x: number, y: number) => (y !== 0 && x % y === 0 ? [x / y] : []);
+  switch (rel.op) {
+    case 'add':
+      return [[c - b], [c - a], [a + b]][pos];
+    case 'sub':
+      return [[b + c], [a - c], [a - b]][pos];
+    case 'mul':
+      if (pos === 2) return [a * b];
+      // ? · y = c
+      return (pos === 0 ? b : a) === 0 ? (c === 0 ? [0, 1] : []) : exact(c, pos === 0 ? b : a);
+    case 'div':
+      if (pos === 0) return [b * c];
+      if (pos === 2) return exact(a, b);
+      return c === 0 ? (a === 0 ? [1, 2] : []) : exact(a, c);
+    case 'rem':
+      if (pos === 0) return [b * c + d];
+      if (pos === 2) return exact(a - d, b);
+      if (pos === 3) return [a - b * c];
+      return c === 0 ? (a === d ? [d + 1, d + 2] : []) : exact(a - d, c);
+  }
+}
+
+/**
  * Checks that every blank can be deduced step by step, each step being a
  * relation whose unknowns (at most two) have exactly one solution in 0..max.
  * This guarantees the puzzle has a single, reasonable solution.
@@ -78,18 +110,22 @@ export function isUniquelySolvable(p: Pick<Puzzle, 'values' | 'blanks' | 'relati
       const solutions: number[][] = [];
       const trial = [...cur];
       const v = (id: number) => trial[id];
-      const enumerate = (k: number) => {
-        if (solutions.length > 1) return;
-        if (k === unknown.length) {
+      // Enumerate all but the last unknown; solve for the last one directly.
+      const last = unknown[unknown.length - 1];
+      const lastPos = rel.ids.indexOf(last);
+      const solveLast = () => {
+        for (const x of solveFor(rel, lastPos, v)) {
+          if (!Number.isInteger(x) || x < 0 || x > p.max) continue;
+          trial[last] = x;
           if (holds(rel, v)) solutions.push(unknown.map((id) => trial[id]));
-          return;
-        }
-        for (let x = 0; x <= p.max; x++) {
-          trial[unknown[k]] = x;
-          enumerate(k + 1);
         }
       };
-      enumerate(0);
+      if (unknown.length === 1) solveLast();
+      else
+        for (let x = 0; x <= p.max && solutions.length < 2; x++) {
+          trial[unknown[0]] = x;
+          solveLast();
+        }
       if (solutions.length === 1) {
         unknown.forEach((id, i) => {
           known[id] = true;
